@@ -1,5 +1,5 @@
 <script setup>
-    import { ref, computed, onMounted } from 'vue'
+    import { ref, computed, onMounted, watch } from 'vue'
     import DeviceToolbar from '@/components/DeviceToolbar.vue'
     import DeviceDetails from '@/components/DeviceDetails.vue'
     import { useSettings } from '@/settingsStore.js'
@@ -15,6 +15,27 @@
 
     const devices = ref([])
     const deviceStorageKey = 'iot-prototype-dashboard:devices'
+    const layoutCookieKey = 'device-layout'
+    const loading = ref(true)
+    const hasCachedDevices = ref(false)
+    const hasLoadedDevices = ref(false)
+    const skeletonGroups = ref([4])
+
+    const loadSkeletonGroups = () => {
+        try {
+            const cookie = document.cookie.split('; ').find(item => item.startsWith(`${layoutCookieKey}=`))
+            if (!cookie) return
+            const groups = JSON.parse(decodeURIComponent(cookie.slice(layoutCookieKey.length + 1)))
+            if (!Array.isArray(groups) || groups.length > 1000 ||
+                !groups.every(count => Number.isSafeInteger(count) && count > 0 && count <= 10000) ||
+                groups.reduce((total, count) => total + count, 0) > 10000) {
+                throw new Error('Invalid device layout')
+            }
+            skeletonGroups.value = groups
+        } catch (err) {
+            console.warn('Failed to load device layout:', err)
+        }
+    }
 
     const loadCachedDevices = () => {
         try {
@@ -27,6 +48,7 @@
                 return
             }
             devices.value = parsedDevices
+            hasCachedDevices.value = true
         } catch (err) {
             console.error('Failed to load cached devices:', err)
         }
@@ -41,6 +63,7 @@
     }
 
     onMounted(async () => {
+        loadSkeletonGroups()
         loadCachedDevices()
         try {
             console.log('Loading devices from backend...')
@@ -50,10 +73,13 @@
                 throw new Error('Invalid devices data format')
             }
             console.log('Devices loaded:', data.devices)
+            hasLoadedDevices.value = true
             devices.value = data.devices
             storeDevices(data.devices)
         } catch (err) {
             console.error('Failed to load devices:', err)
+        } finally {
+            loading.value = false
         }
     })
 
@@ -80,6 +106,20 @@
             groups[location].push(device)
         })
         return sortGroups(groups)
+    })
+
+    watch(devicesByLocation, groups => {
+        if (!hasLoadedDevices.value) return
+        const counts = Object.values(groups).map(group => group.length)
+        const value = encodeURIComponent(JSON.stringify(counts))
+        try {
+            document.cookie = `${layoutCookieKey}=${value}; Max-Age=31536000; Path=/; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`
+            if (!document.cookie.split('; ').includes(`${layoutCookieKey}=${value}`)) {
+                console.warn('Failed to store device layout cookie')
+            }
+        } catch (err) {
+            console.error('Failed to store device layout:', err)
+        }
     })
 
     const deviceList = computed(() => {
@@ -184,7 +224,22 @@
 
     <div class="content-margin">
 
-        <div v-for="(group, groupName) in filteredDevices" :key="groupName" class="device-group">
+        <div v-if="loading && !hasCachedDevices" role="status" aria-label="Indlæser enheder">
+            <div v-for="(count, index) in skeletonGroups" :key="index" class="device-group" aria-hidden="true">
+                <div class="device-group-name"><div class="skeleton skeleton-heading"></div></div>
+                <div class="device-list">
+                    <div v-for="device in count" :key="device" class="device-item skeleton-card">
+                        <div class="skeleton skeleton-name"></div>
+                        <div class="device-info">
+                            <div class="skeleton skeleton-line"></div>
+                            <div class="skeleton skeleton-line"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div v-else v-for="(group, groupName) in filteredDevices" :key="groupName" class="device-group">
             <div class="device-group-name">{{ groupName }}</div>
 
             <div class="device-list">
@@ -284,6 +339,37 @@
     }
     .device-item.offline {
         background-color: var(--color-device-card-offline);
+    }
+    .skeleton-card {
+        background-color: var(--color-surface-panel);
+        cursor: default;
+    }
+    .skeleton-card:hover {
+        outline-color: transparent;
+    }
+    .skeleton {
+        background-color: var(--color-text-muted);
+        border-radius: 0.25rem;
+        opacity: 0.2;
+        animation: skeleton-pulse 1.5s ease-in-out infinite;
+    }
+    .skeleton-heading {
+        width: 10rem;
+        height: 1lh;
+    }
+    .skeleton-name {
+        width: 65%;
+        height: 1.1rem;
+    }
+    .skeleton-line {
+        width: 55%;
+        height: 0.9rem;
+    }
+    @keyframes skeleton-pulse {
+        50% { opacity: 0.4; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .skeleton { animation: none; }
     }
         .device-name {
             font-size: 1.1rem;
